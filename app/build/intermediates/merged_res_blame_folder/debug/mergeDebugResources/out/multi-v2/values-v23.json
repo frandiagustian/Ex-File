@@ -1,0 +1,19 @@
+{
+    "logs": [
+        {
+            "outputFile": "com.exfile.explorer.app-mergeDebugResources-66:/values-v23/values-v23.xml",
+            "map": [
+                {
+                    "source": "C:\\Users\\frand\\.gradle\\caches\\8.9\\transforms\\cb561ea0b962f38bba700daae8d58965\\transformed\\work-runtime-2.9.1\\res\\values-v23\\values-v23.xml",
+                    "from": {
+                        "startLines": "2,3",
+                        "startColumns": "4,4",
+                        "startOffsets": "55,121",
+                        "endColumns": "65,62",
+                        "endOffsets": "116,179"
+                    }
+                }
+            ]
+        }
+    ]
+}
