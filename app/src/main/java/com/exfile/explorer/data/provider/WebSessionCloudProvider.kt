@@ -14,14 +14,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
-import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 /**
  * Native FileProvider backed by an authenticated Cloud Web session so users can browse
- * Cloud folders and files directly inside Ex-File's native FileBrowserScreen without opening a web page.
+ * Cloud folders and files directly inside Ex-File's native FileBrowserScreen (like CX File Explorer).
  */
 class WebSessionCloudProvider(
     private val context: Context,
@@ -32,6 +34,11 @@ class WebSessionCloudProvider(
     override val displayName: String = account.name
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
 
     override suspend fun testConnection(): Result<String> = Result.success("Connected (${account.type.displayName})")
 
@@ -42,14 +49,13 @@ class WebSessionCloudProvider(
                 account.shareOrBasePath.startsWith("http") -> account.shareOrBasePath
                 else -> defaultUrlFor(account.type)
             }
-            val items = fetchItemsViaSession(targetUrl, path)
-            items
+            fetchItemsViaSession(targetUrl, path)
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun fetchItemsViaSession(url: String, currentPath: String): List<FileItem> {
-        val result = withTimeoutOrNull(15_000L) {
+        val result = withTimeoutOrNull(18_000L) {
             suspendCancellableCoroutine<List<FileItem>> { cont ->
                 mainHandler.post {
                     val webView = WebView(context.applicationContext)
@@ -75,43 +81,17 @@ class WebSessionCloudProvider(
                     webView.webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                             if (completed) return
-                            // Wait briefly for SPA frameworks (Drive/Dropbox/OneDrive/MEGA/TeraBox/iCloud) to render items
                             mainHandler.postDelayed({
                                 if (completed) return@postDelayed
-                                val js = """
-                                    (function() {
-                                      var out = [];
-                                      var seen = {};
-                                      var nodes = document.querySelectorAll('[data-id],[data-path],[role="row"],[role="gridcell"],a[href]');
-                                      for (var i = 0; i < nodes.length && out.length < 150; i++) {
-                                        var el = nodes[i];
-                                        var text = (el.getAttribute('aria-label') || el.innerText || '').trim().split('\n')[0].trim();
-                                        if (!text || text.length > 120 || seen[text]) continue;
-                                        var href = el.getAttribute('href') || '';
-                                        var isFolder = (el.getAttribute('data-is-dir') === 'true') ||
-                                                       (el.getAttribute('aria-label') || '').toLowerCase().indexOf('folder') >= 0 ||
-                                                       href.indexOf('/folders/') >= 0 ||
-                                                       href.indexOf('/home/') >= 0;
-                                        if (text.length >= 2 && (href.indexOf('http') === 0 || el.hasAttribute('data-id') || el.hasAttribute('data-path') || el.getAttribute('role') === 'row')) {
-                                          seen[text] = true;
-                                          out.push({
-                                            name: text,
-                                            path: href.indexOf('http') === 0 ? href : (el.getAttribute('data-path') || text),
-                                            isDir: isFolder
-                                          });
-                                        }
-                                      }
-                                      return JSON.stringify(out);
-                                    })();
-                                """.trimIndent()
+                                val js = buildExtractorJs(account.type)
                                 view?.evaluateJavascript(js) { rawJson ->
                                     if (completed) return@evaluateJavascript
                                     completed = true
-                                    val parsed = parseJsItems(rawJson, currentPath)
+                                    val parsed = parseJsItems(rawJson, currentPath, account.type)
                                     webView.destroy()
                                     cont.resume(parsed)
                                 }
-                            }, 2200L)
+                            }, 2800L)
                         }
                     }
 
@@ -125,7 +105,82 @@ class WebSessionCloudProvider(
         return result ?: emptyList()
     }
 
-    private fun parseJsItems(rawJson: String?, currentPath: String): List<FileItem> {
+    private fun buildExtractorJs(type: ProviderType): String = when (type) {
+        ProviderType.GOOGLE_DRIVE -> """
+            (function() {
+              var out = [];
+              var seen = {};
+              var rows = document.querySelectorAll('[data-id]');
+              for (var i = 0; i < rows.length && out.length < 200; i++) {
+                var el = rows[i];
+                var id = el.getAttribute('data-id');
+                if (!id || id.length < 6 || seen[id]) continue;
+                var label = (el.getAttribute('aria-label') || el.innerText || '').trim().split('\n')[0].trim();
+                if (!label || label.length < 2 || label.length > 140) continue;
+                if (/^(My Drive|Shared with me|Recent|Starred|Trash|New|Search|Home|Computers)$/i.test(label)) continue;
+                var target = el.getAttribute('data-target') || '';
+                var lowerLabel = label.toLowerCase();
+                var isDir = (target === 'folder') || lowerLabel.indexOf('folder') >= 0 || (el.querySelector('[data-icon-type="folder"]') !== null);
+                var cleanName = label.replace(/,?\s*Google Drive Folder.*$/i, '').replace(/,?\s*Folder.*$/i, '').trim();
+                seen[id] = true;
+                out.push({
+                  name: cleanName || label,
+                  id: id,
+                  path: isDir ? ('https://drive.google.com/drive/folders/' + id) : ('https://drive.google.com/uc?export=download&id=' + id),
+                  isDir: isDir
+                });
+              }
+              return JSON.stringify(out);
+            })();
+        """.trimIndent()
+
+        ProviderType.DROPBOX -> """
+            (function() {
+              var out = [];
+              var seen = {};
+              var links = document.querySelectorAll('a[href*="/home"], a[href*="/scl/"]');
+              for (var i = 0; i < links.length && out.length < 200; i++) {
+                var a = links[i];
+                var href = a.href || '';
+                var name = (a.innerText || a.getAttribute('aria-label') || '').trim().split('\n')[0].trim();
+                if (!name || name.length < 2 || seen[href]) continue;
+                var isDir = href.indexOf('/home') >= 0;
+                seen[href] = true;
+                out.push({ name: name, id: href, path: href, isDir: isDir });
+              }
+              return JSON.stringify(out);
+            })();
+        """.trimIndent()
+
+        else -> """
+            (function() {
+              var out = [];
+              var seen = {};
+              var nodes = document.querySelectorAll('[data-id],[data-path],[data-fsid],[role="row"],a[href]');
+              for (var i = 0; i < nodes.length && out.length < 180; i++) {
+                var el = nodes[i];
+                var text = (el.getAttribute('aria-label') || el.innerText || '').trim().split('\n')[0].trim();
+                if (!text || text.length < 2 || text.length > 130 || seen[text]) continue;
+                var href = el.href || el.getAttribute('href') || '';
+                var isFolder = (el.getAttribute('data-is-dir') === 'true') ||
+                               (el.getAttribute('aria-label') || '').toLowerCase().indexOf('folder') >= 0 ||
+                               href.indexOf('folder') >= 0 || href.indexOf('/home/') >= 0;
+                if (href.indexOf('http') === 0 || el.hasAttribute('data-id') || el.hasAttribute('data-fsid') || el.getAttribute('role') === 'row') {
+                  seen[text] = true;
+                  out.push({
+                    name: text,
+                    id: el.getAttribute('data-id') || '',
+                    path: href.indexOf('http') === 0 ? href : (el.getAttribute('data-path') || text),
+                    isDir: isFolder
+                  });
+                }
+              }
+              return JSON.stringify(out);
+            })();
+        """.trimIndent()
+    }
+
+    private fun parseJsItems(rawJson: String?, currentPath: String, type: ProviderType): List<FileItem> {
         if (rawJson.isNullOrBlank() || rawJson == "null") return emptyList()
         val unescaped = if (rawJson.startsWith("\"") && rawJson.endsWith("\"")) {
             rawJson.substring(1, rawJson.length - 1)
@@ -142,13 +197,15 @@ class WebSessionCloudProvider(
                 if (name.isBlank()) continue
                 val itemPath = obj.optString("path").ifBlank { "${currentPath.trimEnd('/')}/$name" }
                 val isDir = obj.optBoolean("isDir", false)
+                val remoteId = obj.optString("id").ifBlank { null }
                 list += FileItem(
                     name = name,
                     path = itemPath,
                     isDirectory = isDir,
                     size = 0L,
                     lastModified = System.currentTimeMillis(),
-                    providerId = providerId
+                    providerId = providerId,
+                    remoteId = remoteId
                 )
             }
             list
@@ -159,13 +216,29 @@ class WebSessionCloudProvider(
         Result.failure(UnsupportedOperationException("Gunakan API OAuth2/WebDAV untuk membuat folder di ${account.type.displayName}"))
 
     override suspend fun delete(path: String, isDirectory: Boolean): Result<Unit> =
-        Result.failure(UnsupportedOperationException("Hapus file dari Cloud API belum didukung pada sesi web"))
+        Result.failure(UnsupportedOperationException("Hapus file membutuhkan akses API OAuth2/WebDAV"))
 
     override suspend fun rename(path: String, newName: String): Result<FileItem> =
-        Result.failure(UnsupportedOperationException("Rename file dari Cloud API belum didukung pada sesi web"))
+        Result.failure(UnsupportedOperationException("Rename file membutuhkan akses API OAuth2/WebDAV"))
 
-    override suspend fun openInputStream(path: String): Result<InputStream> =
-        Result.success(ByteArrayInputStream(ByteArray(0)))
+    override suspend fun openInputStream(path: String): Result<InputStream> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = if (path.startsWith("http")) path else defaultUrlFor(account.type)
+            val cookies = CookieManager.getInstance().getCookie(url).orEmpty().ifBlank { account.passwordOrToken }
+            val req = Request.Builder()
+                .url(url)
+                .header("Cookie", cookies)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13; STB) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                .get()
+                .build()
+            val resp = httpClient.newCall(req).execute()
+            if (!resp.isSuccessful) {
+                resp.close()
+                throw IllegalStateException("Download gagal: HTTP ${resp.code}")
+            }
+            resp.body?.byteStream() ?: throw IllegalStateException("Response kosong")
+        }
+    }
 
     override suspend fun uploadFromStream(
         remoteParentPath: String,

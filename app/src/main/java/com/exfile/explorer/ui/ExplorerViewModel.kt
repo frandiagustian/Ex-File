@@ -290,8 +290,8 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             db.remoteAccountDao().upsert(entity)
             _isCloudWebLoginMode.value = false
-            _statusMessage.value = "Akun ${type.displayName} berhasil disimpan"
-            _subScreen.value = SubScreen.NONE
+            _statusMessage.value = "Akun ${type.displayName} tersambung"
+            loadDirectory(entity.id, entity.name, entity.shareOrBasePath)
         }
     }
 
@@ -772,6 +772,35 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
             )
             return
         }
+        val isLocal = item.providerId == "local" || item.providerId == "library"
+        if (!isLocal) {
+            viewModelScope.launch {
+                _isLoading.value = true
+                val provider = resolveProvider(item.providerId)
+                val cacheDir = File(app.cacheDir, "remote_preview").apply { mkdirs() }
+                val cachedFile = File(cacheDir, item.name.ifBlank { "preview_${System.currentTimeMillis()}" })
+                val res = if (provider != null) {
+                    runCatching {
+                        java.io.FileOutputStream(cachedFile).use { fos ->
+                            provider.downloadToStream(item.path, fos).getOrThrow()
+                        }
+                        cachedFile
+                    }
+                } else Result.failure(IllegalStateException("Provider tidak ditemukan"))
+                _isLoading.value = false
+
+                res.onSuccess { localCopy ->
+                    openLocalFileItem(item.copy(path = localCopy.absolutePath, providerId = "local"))
+                }.onFailure { err ->
+                    _statusMessage.value = "Gagal membuka file cloud: ${err.message}"
+                }
+            }
+            return
+        }
+        openLocalFileItem(item)
+    }
+
+    private fun openLocalFileItem(item: FileItem) {
         when (item.category) {
             FileCategory.IMAGE -> {
                 _viewingFile.value = item
@@ -788,12 +817,28 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
                         _editorContent.value = runCatching { File(item.path).readText() }.getOrDefault("Unable to read file")
                         _subScreen.value = SubScreen.TEXT_EDITOR
                     }
+                } else {
+                    openWithSystemIntent(item)
                 }
             }
             FileCategory.ARCHIVE -> {
-                if (item.extension == "zip") extractZip(item)
+                if (item.extension == "zip") extractZip(item) else openWithSystemIntent(item)
             }
-            else -> {}
+            else -> openWithSystemIntent(item)
+        }
+    }
+
+    private fun openWithSystemIntent(item: FileItem) {
+        runCatching {
+            val file = File(item.path)
+            val uri = androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, item.mimeType.ifBlank { "*/*" })
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(intent)
+        }.onFailure {
+            _statusMessage.value = "Tidak ada aplikasi untuk membuka ${item.name}"
         }
     }
 

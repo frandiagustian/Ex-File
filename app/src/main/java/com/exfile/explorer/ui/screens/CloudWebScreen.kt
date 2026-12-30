@@ -100,7 +100,7 @@ fun CloudWebScreen(vm: ExplorerViewModel) {
                 }) {
                     Icon(Icons.Default.Check, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text("Simpan Akun")
+                    Text("Simpan & Buka Folder")
                 }
             }
             IconButton(onClick = { webViewRef?.reload() }) {
