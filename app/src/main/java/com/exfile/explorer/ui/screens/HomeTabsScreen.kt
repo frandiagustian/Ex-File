@@ -447,6 +447,7 @@ fun NetworkTabScreen(
                 CxNetworkLocationRow(
                     account = acc,
                     onOpen = { vm.openRemoteAccount(acc) },
+                    onOpenWeb = if (acc.host == "web") ({ vm.openCloudInWeb(acc) }) else null,
                     onDelete = { vm.deleteRemoteAccount(acc.id) }
                 )
             }
@@ -508,6 +509,7 @@ fun NetworkTabScreen(
 private fun CxNetworkLocationRow(
     account: RemoteAccountEntity,
     onOpen: () -> Unit,
+    onOpenWeb: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     val pType = runCatching { ProviderType.valueOf(account.type) }.getOrNull()
@@ -576,6 +578,12 @@ private fun CxNetworkLocationRow(
                         text = { Text("Open") },
                         onClick = { menuExpanded = false; onOpen() }
                     )
+                    if (onOpenWeb != null) {
+                        DropdownMenuItem(
+                            text = { Text("Open in Web") },
+                            onClick = { menuExpanded = false; onOpenWeb() }
+                        )
+                    }
                     HorizontalDivider()
                     DropdownMenuItem(
                         text = { Text("Remove", color = CxColors.VideoRed) },
