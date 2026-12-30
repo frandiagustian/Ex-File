@@ -1,12 +1,14 @@
 package com.exfile.explorer.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.exfile.explorer.BuildConfig
 import com.exfile.explorer.ExFileApplication
 import com.exfile.explorer.data.db.BookmarkEntity
 import com.exfile.explorer.data.db.RecycleBinEntity
@@ -167,8 +169,25 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     private val _isCloudWebLoginMode = MutableStateFlow(false)
     val isCloudWebLoginMode: StateFlow<Boolean> = _isCloudWebLoginMode
 
+    private val prefs = application.getSharedPreferences("exfile_prefs", Context.MODE_PRIVATE)
+    private val _githubRepo = MutableStateFlow(prefs.getString("github_repo", "frandiagustian/Ex-File") ?: "frandiagustian/Ex-File")
+    val githubRepo: StateFlow<String> = _githubRepo
+
+    private val _updateInfo = MutableStateFlow<com.exfile.explorer.network.AppUpdateInfo?>(null)
+    val updateInfo: StateFlow<com.exfile.explorer.network.AppUpdateInfo?> = _updateInfo
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate
+
+    private val _updateDownloadProgress = MutableStateFlow<Pair<Long, Long>?>(null) // downloaded, total
+    val updateDownloadProgress: StateFlow<Pair<Long, Long>?> = _updateDownloadProgress
+
     init {
         refreshVolumes()
+        checkForUpdates(silent = true)
     }
 
     fun refreshVolumes() {
@@ -227,17 +246,24 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
 
     fun openRemoteAccount(account: RemoteAccountEntity) {
         val pType = runCatching { ProviderType.valueOf(account.type) }.getOrNull()
-        if (account.host == "web" && pType != null) {
-            _activeCloudWebType.value = pType
-            _activeCloudWebUrl.value = account.shareOrBasePath.ifBlank {
-                com.exfile.explorer.ui.screens.cloudLoginUrlFor(pType)
+        val startPath = when {
+            account.host == "web" -> account.shareOrBasePath.ifBlank {
+                pType?.let { com.exfile.explorer.ui.screens.cloudLoginUrlFor(it) } ?: "/"
             }
-            _isCloudWebLoginMode.value = false
-            _subScreen.value = SubScreen.CLOUD_WEB
-            return
+            account.type == ProviderType.SMB.name -> "/"
+            else -> account.shareOrBasePath.ifBlank { "/" }
         }
-        val startPath = if (account.type == ProviderType.SMB.name) "/" else account.shareOrBasePath.ifBlank { "/" }
         loadDirectory(account.id, account.name, startPath)
+    }
+
+    fun openCloudInWeb(account: RemoteAccountEntity) {
+        val pType = runCatching { ProviderType.valueOf(account.type) }.getOrNull() ?: return
+        _activeCloudWebType.value = pType
+        _activeCloudWebUrl.value = account.shareOrBasePath.ifBlank {
+            com.exfile.explorer.ui.screens.cloudLoginUrlFor(pType)
+        }
+        _isCloudWebLoginMode.value = false
+        _subScreen.value = SubScreen.CLOUD_WEB
     }
 
     fun openCloudWebLogin(type: ProviderType) {
@@ -271,6 +297,73 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
 
     fun notifyMessage(msg: String) {
         _statusMessage.value = msg
+    }
+
+    fun setGithubRepo(repo: String) {
+        val clean = repo.trim()
+        _githubRepo.value = clean
+        prefs.edit().putString("github_repo", clean).apply()
+    }
+
+    fun openUpdateDialog() {
+        _showUpdateDialog.value = true
+        checkForUpdates(silent = false)
+    }
+
+    fun dismissUpdateDialog() {
+        _showUpdateDialog.value = false
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            com.exfile.explorer.network.AppUpdater.checkForUpdate(
+                currentVersion = BuildConfig.VERSION_NAME,
+                githubRepo = _githubRepo.value
+            ).onSuccess { info ->
+                _updateInfo.value = info
+                if (info != null) {
+                    _showUpdateDialog.value = true
+                } else if (!silent) {
+                    _statusMessage.value = "Aplikasi sudah versi terbaru (v${BuildConfig.VERSION_NAME})"
+                }
+            }.onFailure { err ->
+                if (!silent) {
+                    _statusMessage.value = "Cek update gagal: ${err.message}"
+                }
+            }
+            _isCheckingUpdate.value = false
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = _updateInfo.value ?: return
+        if (info.downloadUrl.isBlank()) {
+            runCatching {
+                app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.htmlUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+            }
+            return
+        }
+        viewModelScope.launch {
+            _updateDownloadProgress.value = 0L to info.assetSizeBytes.coerceAtLeast(1L)
+            com.exfile.explorer.network.AppUpdater.downloadUpdateApk(
+                context = app,
+                downloadUrl = info.downloadUrl,
+                version = info.latestVersion,
+                onProgress = { downloaded, total ->
+                    _updateDownloadProgress.value = downloaded to total
+                }
+            ).onSuccess { apkFile ->
+                _updateDownloadProgress.value = null
+                _showUpdateDialog.value = false
+                com.exfile.explorer.network.AppUpdater.installApk(app, apkFile)
+            }.onFailure { err ->
+                _updateDownloadProgress.value = null
+                _statusMessage.value = "Download update gagal: ${err.message}"
+            }
+        }
     }
 
     fun loadDirectory(providerId: String, providerName: String, path: String) {
@@ -900,7 +993,8 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
                 shareOrBasePath = acc.shareOrBasePath,
                 useHttps = acc.useHttps,
                 createdAt = acc.createdAt
-            )
+            ),
+            context = app
         )
     }
 

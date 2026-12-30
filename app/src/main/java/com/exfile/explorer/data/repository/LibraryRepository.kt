@@ -1,5 +1,6 @@
 package com.exfile.explorer.data.repository
 
+import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -17,7 +18,8 @@ data class InstalledAppInfo(
     val versionName: String,
     val apkPath: String,
     val sizeBytes: Long,
-    val isSystemApp: Boolean
+    val isSystemApp: Boolean,
+    val lastUsedTime: Long = 0L
 )
 
 class LibraryRepository(
@@ -74,21 +76,36 @@ class LibraryRepository(
     suspend fun getInstalledApps(includeSystem: Boolean = false): List<InstalledAppInfo> =
         withContext(Dispatchers.IO) {
             val pm = context.packageManager
+            val usageMap = mutableMapOf<String, Long>()
+            runCatching {
+                val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+                val now = System.currentTimeMillis()
+                val stats = usm?.queryUsageStats(UsageStatsManager.INTERVAL_YEARLY, now - 365L * 24 * 60 * 60 * 1000, now)
+                stats?.forEach { u ->
+                    if (u.lastTimeUsed > (usageMap[u.packageName] ?: 0L)) {
+                        usageMap[u.packageName] = u.lastTimeUsed
+                    }
+                }
+            }
             val packages = pm.getInstalledApplications(PackageManager.GET_META_DATA)
             packages.mapNotNull { appInfo ->
                 val isSys = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                 if (!includeSystem && isSys) return@mapNotNull null
                 val pkgInfo = runCatching { pm.getPackageInfo(appInfo.packageName, 0) }.getOrNull()
                 val apkFile = File(appInfo.sourceDir)
+                val lastUsed = usageMap[appInfo.packageName]?.takeIf { it > 0L }
+                    ?: pkgInfo?.lastUpdateTime
+                    ?: 0L
                 InstalledAppInfo(
                     packageName = appInfo.packageName,
                     appName = pm.getApplicationLabel(appInfo).toString(),
                     versionName = pkgInfo?.versionName ?: "1.0",
                     apkPath = appInfo.sourceDir,
                     sizeBytes = if (apkFile.exists()) apkFile.length() else 0L,
-                    isSystemApp = isSys
+                    isSystemApp = isSys,
+                    lastUsedTime = lastUsed
                 )
-            }.sortedBy { it.appName.lowercase() }
+            }.sortedBy { it.lastUsedTime }
         }
 
     suspend fun backupApk(app: InstalledAppInfo, destDir: String): Result<File> =

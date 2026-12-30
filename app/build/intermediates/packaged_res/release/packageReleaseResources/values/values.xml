@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">Ex-File</string>
-    <style name="Theme.ExFile" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FFFAFAFA</item>
-    </style>
-</resources>

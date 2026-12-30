@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,19 +26,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Brightness4
 import androidx.compose.material.icons.filled.Brightness7
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -169,6 +176,12 @@ fun ExFileRoot(vm: ExplorerViewModel) {
                                     contentDescription = "Toggle Theme"
                                 )
                             }
+                            IconButton(onClick = { vm.openUpdateDialog() }) {
+                                Icon(
+                                    Icons.Default.SystemUpdate,
+                                    contentDescription = "Check Update"
+                                )
+                            }
                         }
                     )
                     TabRow(selectedTabIndex = currentTab.ordinal) {
@@ -221,6 +234,77 @@ fun ExFileRoot(vm: ExplorerViewModel) {
             onDismiss = { showAddRemote = false },
             onSave = { name, type, host, port, user, pass, share, https ->
                 vm.saveRemoteAccount(name, type, host, port, user, pass, share, https)
+            }
+        )
+    }
+
+    val showUpdateDialog by vm.showUpdateDialog.collectAsState()
+    val updateInfo by vm.updateInfo.collectAsState()
+    val isCheckingUpdate by vm.isCheckingUpdate.collectAsState()
+    val updateProgress by vm.updateDownloadProgress.collectAsState()
+    val githubRepo by vm.githubRepo.collectAsState()
+
+    if (showUpdateDialog) {
+        var repoInput by remember(githubRepo) { mutableStateOf(githubRepo) }
+        AlertDialog(
+            onDismissRequest = { if (updateProgress == null) vm.dismissUpdateDialog() },
+            title = {
+                Text(
+                    if (updateInfo != null) "Update Tersedia: v${updateInfo!!.latestVersion}"
+                    else "Pembaruan Ex-File (v${BuildConfig.VERSION_NAME})",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (isCheckingUpdate) {
+                        Text("Memeriksa pembaruan di GitHub...")
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    } else if (updateInfo != null) {
+                        Text(updateInfo!!.title, fontWeight = FontWeight.SemiBold)
+                        Text(updateInfo!!.releaseNotes, style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text("Anda menggunakan versi terbaru: v${BuildConfig.VERSION_NAME}")
+                    }
+
+                    updateProgress?.let { (downloaded, total) ->
+                        val frac = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                        val pct = (frac * 100).toInt()
+                        Text(
+                            "Mengunduh update: $pct% (${downloaded / 1024} KB / ${if (total > 0) "${total / 1024} KB" else "?"})",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                    }
+
+                    OutlinedTextField(
+                        value = repoInput,
+                        onValueChange = { repoInput = it },
+                        label = { Text("GitHub Repo (owner/repo)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                if (updateInfo != null && updateProgress == null) {
+                    Button(onClick = { vm.downloadAndInstallUpdate() }) {
+                        Text("Update Sekarang")
+                    }
+                } else if (updateProgress == null) {
+                    Button(onClick = {
+                        vm.setGithubRepo(repoInput)
+                        vm.checkForUpdates(silent = false)
+                    }) {
+                        Text("Cek Update")
+                    }
+                }
+            },
+            dismissButton = {
+                if (updateProgress == null) {
+                    TextButton(onClick = { vm.dismissUpdateDialog() }) { Text("Tutup") }
+                }
             }
         )
     }
