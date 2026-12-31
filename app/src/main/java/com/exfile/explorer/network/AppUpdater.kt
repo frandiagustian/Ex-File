@@ -62,7 +62,9 @@ object AppUpdater {
                     for (i in 0 until assets.length()) {
                         val asset = assets.getJSONObject(i)
                         val name = asset.optString("name", "")
-                        if (name.endsWith(".apk", ignoreCase = true)) {
+                        if (name.endsWith(".apk", ignoreCase = true) &&
+                            !name.contains("unsigned", ignoreCase = true)
+                        ) {
                             apkUrl = asset.optString("browser_download_url", "")
                             apkSize = asset.optLong("size", 0L)
                             break
