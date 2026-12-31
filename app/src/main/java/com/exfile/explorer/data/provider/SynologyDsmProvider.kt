@@ -13,42 +13,153 @@ import okio.BufferedSink
 import org.json.JSONObject
 import java.io.InputStream
 import java.net.URLEncoder
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 /**
- * Synology NAS (DSM File Station REST API) provider.
+ * Synology NAS / Synology Drive (DSM File Station REST API) provider.
+ * Supports LAN IPs, ZeroTier IPs (with self-signed HTTPS certs), and QuickConnect IDs.
  */
 class SynologyDsmProvider(private val account: RemoteAccount) : FileProvider {
     override val providerId: String = account.id
     override val displayName: String = account.name
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient = buildNasHttpClient()
 
     @Volatile
     private var sid: String? = null
 
-    private val baseUrl: String
-        get() {
-            val scheme = if (account.useHttps) "https" else "http"
-            return "$scheme://${account.host}:${account.port}/webapi"
+    @Volatile
+    private var resolvedBaseUrl: String? = null
+
+    private fun buildNasHttpClient(): OkHttpClient {
+        val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+        })
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, trustAll, SecureRandom())
         }
+        return OkHttpClient.Builder()
+            .sslSocketFactory(sslContext.socketFactory, trustAll[0] as X509TrustManager)
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun cleanHost(): String {
+        return account.host.trim()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore("/")
+            .substringBefore(":")
+    }
+
+    private fun getBaseUrl(): String {
+        resolvedBaseUrl?.let { return it }
+        val rawHost = cleanHost()
+        val scheme = if (account.useHttps) "https" else "http"
+
+        // If user entered a QuickConnect ID (no dots, or *.quickconnect.to), resolve via Synology QuickConnect
+        val isQuickConnect = !rawHost.contains('.') || rawHost.endsWith(".quickconnect.to", ignoreCase = true)
+        if (isQuickConnect && rawHost.isNotBlank()) {
+            val qcId = rawHost.substringBefore(".quickconnect.to")
+            val resolved = resolveQuickConnect(qcId)
+            if (resolved != null) {
+                resolvedBaseUrl = "$resolved/webapi"
+                return resolvedBaseUrl!!
+            }
+        }
+
+        val url = "$scheme://$rawHost:${account.port}/webapi"
+        resolvedBaseUrl = url
+        return url
+    }
+
+    private fun resolveQuickConnect(qcId: String): String? {
+        return runCatching {
+            val payload = JSONObject().apply {
+                put("version", 1)
+                put("command", "get_server_info")
+                put("stop_when_error", false)
+                put("stop_when_success", false)
+                put("id", "dsm_portal_https")
+                put("serverID", qcId)
+            }.toString()
+            val req = Request.Builder()
+                .url("https://global.quickconnect.to/Serv.php")
+                .post(okhttp3.RequestBody.create("application/json".toMediaType(), payload))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val json = JSONObject(resp.body?.string() ?: "{}")
+                val server = json.optJSONObject("server") ?: return@runCatching null
+                val env = json.optJSONObject("env")
+                val relayRegion = env?.optString("relay_region").orEmpty()
+                val extIp = server.optString("external", "")
+                val port = server.optJSONObject("ddns_port")?.optInt("https", 5001) ?: account.port
+                val ifaces = server.optJSONArray("interface")
+                val lanIp = if (ifaces != null && ifaces.length() > 0) {
+                    ifaces.getJSONObject(0).optString("ip", "")
+                } else ""
+
+                // Try LAN/ZeroTier IP first, then external IP, then QuickConnect relay
+                val candidates = listOfNotNull(
+                    lanIp.takeIf { it.isNotBlank() }?.let { "https://$it:${account.port}" },
+                    extIp.takeIf { it.isNotBlank() }?.let { "https://$it:$port" },
+                    if (relayRegion.isNotBlank()) "https://$qcId.$relayRegion.quickconnect.to" else null
+                )
+                for (c in candidates) {
+                    val ping = runCatching {
+                        client.newCall(Request.Builder().url("$c/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=SYNO.API.Auth").get().build()).execute().use { it.isSuccessful }
+                    }.getOrDefault(false)
+                    if (ping) return@runCatching c
+                }
+                candidates.firstOrNull()
+            }
+        }.getOrNull()
+    }
 
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
 
     private fun ensureSession(): String {
         sid?.let { return it }
+        val baseUrl = getBaseUrl()
         val url = "$baseUrl/auth.cgi?api=SYNO.API.Auth&version=3&method=login" +
             "&account=${enc(account.username)}&passwd=${enc(account.passwordOrToken)}&session=FileStation&format=sid"
-        val req = Request.Builder().url(url).get().build()
-        client.newCall(req).execute().use { resp ->
-            val json = JSONObject(resp.body?.string() ?: "{}")
+        val resp = try {
+            client.newCall(Request.Builder().url(url).get().build()).execute()
+        } catch (e: Exception) {
+            // Auto-fallback between HTTPS and HTTP if TLS header fails (e.g. ZeroTier HTTP port 5000 with HTTPS enabled)
+            val fallbackBase = if (baseUrl.startsWith("https://")) {
+                baseUrl.replaceFirst("https://", "http://")
+            } else {
+                baseUrl.replaceFirst("http://", "https://")
+            }
+            resolvedBaseUrl = fallbackBase
+            val fallbackUrl = "$fallbackBase/auth.cgi?api=SYNO.API.Auth&version=3&method=login" +
+                "&account=${enc(account.username)}&passwd=${enc(account.passwordOrToken)}&session=FileStation&format=sid"
+            client.newCall(Request.Builder().url(fallbackUrl).get().build()).execute()
+        }
+        resp.use { r ->
+            val json = JSONObject(r.body?.string() ?: "{}")
             if (!json.optBoolean("success", false)) {
                 val code = json.optJSONObject("error")?.optInt("code") ?: -1
-                throw IllegalStateException("Synology login failed (error $code)")
+                val msg = when (code) {
+                    400 -> "Username atau password salah (400)"
+                    401 -> "Akun dinonaktifkan (401)"
+                    402 -> "Izin ditolak (402)"
+                    403 -> "Membutuhkan kode OTP 2FA (403)"
+                    else -> "Synology login gagal (error $code)"
+                }
+                throw IllegalStateException(msg)
             }
             val token = json.getJSONObject("data").getString("sid")
             sid = token
@@ -59,14 +170,16 @@ class SynologyDsmProvider(private val account: RemoteAccount) : FileProvider {
     override suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             sid = null
+            resolvedBaseUrl = null
             ensureSession()
-            "Connected to Synology DSM (${account.host})"
+            "Connected to Synology (${cleanHost()})"
         }
     }
 
     override suspend fun listFiles(path: String): Result<List<FileItem>> = withContext(Dispatchers.IO) {
         runCatching {
             val token = ensureSession()
+            val baseUrl = getBaseUrl()
             val clean = path.trim()
             val url = if (clean.isEmpty() || clean == "/") {
                 "$baseUrl/entry.cgi?api=SYNO.FileStation.List&version=2&method=list_share&_sid=$token"
@@ -109,6 +222,7 @@ class SynologyDsmProvider(private val account: RemoteAccount) : FileProvider {
         withContext(Dispatchers.IO) {
             runCatching {
                 val token = ensureSession()
+                val baseUrl = getBaseUrl()
                 val url = "$baseUrl/entry.cgi?api=SYNO.FileStation.CreateFolder&version=2&method=create" +
                     "&folder_path=${enc(parentPath)}&name=${enc(name)}&_sid=$token"
                 client.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
@@ -125,6 +239,7 @@ class SynologyDsmProvider(private val account: RemoteAccount) : FileProvider {
         withContext(Dispatchers.IO) {
             runCatching {
                 val token = ensureSession()
+                val baseUrl = getBaseUrl()
                 val url = "$baseUrl/entry.cgi?api=SYNO.FileStation.Delete&version=2&method=delete" +
                     "&path=${enc(path)}&_sid=$token"
                 client.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
@@ -140,6 +255,7 @@ class SynologyDsmProvider(private val account: RemoteAccount) : FileProvider {
         withContext(Dispatchers.IO) {
             runCatching {
                 val token = ensureSession()
+                val baseUrl = getBaseUrl()
                 val url = "$baseUrl/entry.cgi?api=SYNO.FileStation.Rename&version=2&method=rename" +
                     "&path=${enc(path)}&name=${enc(newName)}&_sid=$token"
                 client.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
@@ -157,6 +273,7 @@ class SynologyDsmProvider(private val account: RemoteAccount) : FileProvider {
         withContext(Dispatchers.IO) {
             runCatching {
                 val token = ensureSession()
+                val baseUrl = getBaseUrl()
                 val url = "$baseUrl/entry.cgi?api=SYNO.FileStation.Download&version=2&method=download" +
                     "&path=${enc(path)}&mode=open&_sid=$token"
                 val resp = client.newCall(Request.Builder().url(url).get().build()).execute()
@@ -177,6 +294,7 @@ class SynologyDsmProvider(private val account: RemoteAccount) : FileProvider {
     ): Result<FileItem> = withContext(Dispatchers.IO) {
         runCatching {
             val token = ensureSession()
+            val baseUrl = getBaseUrl()
             val streamBody = object : RequestBody() {
                 override fun contentType() = "application/octet-stream".toMediaType()
                 override fun contentLength() = if (size > 0) size else -1L

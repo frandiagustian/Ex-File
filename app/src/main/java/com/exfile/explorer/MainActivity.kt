@@ -70,6 +70,7 @@ import com.exfile.explorer.ui.screens.LocalTabScreen
 import com.exfile.explorer.ui.screens.MediaPlayerScreen
 import com.exfile.explorer.ui.screens.NetworkTabScreen
 import com.exfile.explorer.ui.screens.RecycleBinScreen
+import com.exfile.explorer.ui.screens.SshTerminalScreen
 import com.exfile.explorer.ui.screens.StorageAnalyzerScreen
 import com.exfile.explorer.ui.screens.SyncManagerScreen
 import com.exfile.explorer.ui.screens.TextEditorScreen
@@ -160,12 +161,17 @@ fun ExFileRoot(vm: ExplorerViewModel) {
                 Column {
                     TopAppBar(
                         title = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(verticalArrangement = Arrangement.Center) {
                                 Image(
                                     painter = painterResource(id = R.drawable.ic_app_logo),
                                     contentDescription = "Ex-File Logo",
                                     contentScale = ContentScale.FillHeight,
-                                    modifier = Modifier.height(52.dp)
+                                    modifier = Modifier.height(42.dp)
+                                )
+                                Text(
+                                    text = "by Frandi Agustian",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                                 )
                             }
                         },
@@ -221,6 +227,7 @@ fun ExFileRoot(vm: ExplorerViewModel) {
                 SubScreen.APP_MANAGER -> AppManagerScreen(vm)
                 SubScreen.SYNC_MANAGER -> SyncManagerScreen(vm)
                 SubScreen.CLOUD_WEB -> CloudWebScreen(vm)
+                SubScreen.SSH_TERMINAL -> SshTerminalScreen(vm)
                 SubScreen.IMAGE_VIEWER -> ImageViewerScreen(vm)
                 SubScreen.MEDIA_PLAYER -> MediaPlayerScreen(vm)
                 SubScreen.TEXT_EDITOR -> TextEditorScreen(vm)
@@ -242,10 +249,8 @@ fun ExFileRoot(vm: ExplorerViewModel) {
     val updateInfo by vm.updateInfo.collectAsState()
     val isCheckingUpdate by vm.isCheckingUpdate.collectAsState()
     val updateProgress by vm.updateDownloadProgress.collectAsState()
-    val githubRepo by vm.githubRepo.collectAsState()
 
     if (showUpdateDialog) {
-        var repoInput by remember(githubRepo) { mutableStateOf(githubRepo) }
         AlertDialog(
             onDismissRequest = { if (updateProgress == null) vm.dismissUpdateDialog() },
             title = {
@@ -258,13 +263,13 @@ fun ExFileRoot(vm: ExplorerViewModel) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (isCheckingUpdate) {
-                        Text("Memeriksa pembaruan di GitHub...")
+                        Text("Mencari pembaruan...")
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     } else if (updateInfo != null) {
                         Text(updateInfo!!.title, fontWeight = FontWeight.SemiBold)
                         Text(updateInfo!!.releaseNotes, style = MaterialTheme.typography.bodySmall)
                     } else {
-                        Text("Anda menggunakan versi terbaru: v${BuildConfig.VERSION_NAME}")
+                        Text("Anda sudah menggunakan versi terbaru (v${BuildConfig.VERSION_NAME}).")
                     }
 
                     updateProgress?.let { (downloaded, total) ->
@@ -277,14 +282,6 @@ fun ExFileRoot(vm: ExplorerViewModel) {
                         )
                         LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
                     }
-
-                    OutlinedTextField(
-                        value = repoInput,
-                        onValueChange = { repoInput = it },
-                        label = { Text("GitHub Repo (owner/repo)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
             },
             confirmButton = {
@@ -292,12 +289,9 @@ fun ExFileRoot(vm: ExplorerViewModel) {
                     Button(onClick = { vm.downloadAndInstallUpdate() }) {
                         Text("Update Sekarang")
                     }
-                } else if (updateProgress == null) {
-                    Button(onClick = {
-                        vm.setGithubRepo(repoInput)
-                        vm.checkForUpdates(silent = false)
-                    }) {
-                        Text("Cek Update")
+                } else if (!isCheckingUpdate && updateProgress == null) {
+                    Button(onClick = { vm.checkForUpdates(silent = false) }) {
+                        Text("Cek Lagi")
                     }
                 }
             },

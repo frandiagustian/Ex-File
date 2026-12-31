@@ -45,8 +45,10 @@ class WebSessionCloudProvider(
     override suspend fun listFiles(path: String): Result<List<FileItem>> = withContext(Dispatchers.IO) {
         runCatching {
             val targetUrl = when {
-                path.startsWith("http://") || path.startsWith("https://") -> path
-                account.shareOrBasePath.startsWith("http") -> account.shareOrBasePath
+                path.startsWith("http://") || path.startsWith("https://") -> {
+                    if (path.contains("workspace.google.com")) defaultUrlFor(account.type) else path
+                }
+                account.shareOrBasePath.startsWith("http") && !account.shareOrBasePath.contains("workspace.google.com") -> account.shareOrBasePath
                 else -> defaultUrlFor(account.type)
             }
             fetchItemsViaSession(targetUrl, path)
@@ -81,17 +83,29 @@ class WebSessionCloudProvider(
                     webView.webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                             if (completed) return
-                            mainHandler.postDelayed({
-                                if (completed) return@postDelayed
+                            val cur = loadedUrl.orEmpty().lowercase()
+                            if (cur.contains("workspace.google.com") || cur.contains("accounts.google.com/servicelogin") || cur.contains("accounts.google.com/v3/signin")) {
+                                completed = true
+                                webView.destroy()
+                                cont.resume(emptyList())
+                                return
+                            }
+                            fun pollDom(attempt: Int) {
+                                if (completed) return
                                 val js = buildExtractorJs(account.type)
                                 view?.evaluateJavascript(js) { rawJson ->
                                     if (completed) return@evaluateJavascript
-                                    completed = true
                                     val parsed = parseJsItems(rawJson, currentPath, account.type)
-                                    webView.destroy()
-                                    cont.resume(parsed)
+                                    if (parsed.isNotEmpty() || attempt >= 6) {
+                                        completed = true
+                                        webView.destroy()
+                                        cont.resume(parsed)
+                                    } else {
+                                        mainHandler.postDelayed({ pollDom(attempt + 1) }, 900L)
+                                    }
                                 }
-                            }, 2800L)
+                            }
+                            mainHandler.postDelayed({ pollDom(0) }, 1200L)
                         }
                     }
 

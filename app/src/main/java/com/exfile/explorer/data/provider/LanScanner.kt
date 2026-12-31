@@ -46,10 +46,10 @@ object LanScanner {
     suspend fun scanLan(targetType: ProviderType? = null): List<DiscoveredLanDevice> = withContext(Dispatchers.IO) {
         val prefix = getLocalSubnetPrefix() ?: return@withContext emptyList()
         val portsToCheck = when (targetType) {
-            ProviderType.SMB -> listOf(445 to ProviderType.SMB)
+            ProviderType.SMB, ProviderType.OPENMEDIAVAULT -> listOf(445 to targetType, 22 to targetType)
             ProviderType.SYNOLOGY_DSM, ProviderType.SYNOLOGY_DRIVE -> listOf(5001 to targetType, 5000 to targetType)
             ProviderType.FTP, ProviderType.FTPS -> listOf(21 to targetType)
-            ProviderType.SFTP -> listOf(22 to ProviderType.SFTP)
+            ProviderType.SFTP, ProviderType.SSH -> listOf(22 to targetType)
             ProviderType.WEBDAV -> listOf(5006 to ProviderType.WEBDAV, 5005 to ProviderType.WEBDAV, 443 to ProviderType.WEBDAV)
             else -> listOf(
                 445 to ProviderType.SMB,

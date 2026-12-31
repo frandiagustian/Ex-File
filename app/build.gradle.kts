@@ -1,8 +1,15 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
+}
+
+val oauthProps = Properties().apply {
+    val f = rootProject.file("oauth.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
 }
 
 android {
@@ -13,8 +20,13 @@ android {
         applicationId = "com.exfile.explorer"
         minSdk = 23
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
+
+        buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${oauthProps.getProperty("GOOGLE_CLIENT_ID", "")}\"")
+        buildConfigField("String", "GOOGLE_CLIENT_SECRET", "\"${oauthProps.getProperty("GOOGLE_CLIENT_SECRET", "")}\"")
+        buildConfigField("String", "DROPBOX_CLIENT_ID", "\"${oauthProps.getProperty("DROPBOX_CLIENT_ID", "")}\"")
+        buildConfigField("String", "DROPBOX_CLIENT_SECRET", "\"${oauthProps.getProperty("DROPBOX_CLIENT_SECRET", "")}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

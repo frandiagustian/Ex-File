@@ -39,10 +39,13 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
@@ -56,6 +59,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -96,6 +100,8 @@ fun FileBrowserScreen(vm: ExplorerViewModel) {
     val files by vm.files.collectAsState()
     val currentPath by vm.currentPath.collectAsState()
     val providerName by vm.activeProviderName.collectAsState()
+    val providerSubtitle by vm.activeProviderSubtitle.collectAsState()
+    val storageQuota by vm.storageQuotaText.collectAsState()
     val isLoading by vm.isLoading.collectAsState()
     val selected by vm.selectedPaths.collectAsState()
     val clipboard by vm.clipboard.collectAsState()
@@ -107,6 +113,7 @@ fun FileBrowserScreen(vm: ExplorerViewModel) {
 
     var showSearch by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showZipDialog by remember { mutableStateOf(false) }
     var propertiesItem by remember { mutableStateOf<FileItem?>(null) }
@@ -115,21 +122,21 @@ fun FileBrowserScreen(vm: ExplorerViewModel) {
     var lockTarget by remember { mutableStateOf<FileItem?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Top Breadcrumb & Action Bar
+        // CX File Explorer Style Top Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = { vm.navigateBack() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(providerName, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Text(providerName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                 Text(
-                    currentPath,
+                    providerSubtitle.ifBlank { currentPath },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
                     maxLines = 1,
@@ -143,35 +150,91 @@ fun FileBrowserScreen(vm: ExplorerViewModel) {
                 Icon(if (viewMode == ViewMode.LIST) Icons.Default.GridView else Icons.Default.ViewList, contentDescription = "View")
             }
             Box {
-                IconButton(onClick = { showSortMenu = true }) {
-                    Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort")
+                IconButton(onClick = { showOverflowMenu = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "More")
+                }
+                DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("New folder") },
+                        leadingIcon = { Icon(Icons.Default.CreateNewFolder, null) },
+                        onClick = { showOverflowMenu = false; showNewFolderDialog = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Sort by...") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, null) },
+                        onClick = { showOverflowMenu = false; showSortMenu = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (showHidden) "Hide hidden files" else "Show hidden files") },
+                        leadingIcon = { Icon(if (showHidden) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) },
+                        onClick = { showOverflowMenu = false; vm.toggleShowHidden() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Bookmark folder") },
+                        leadingIcon = { Icon(Icons.Default.BookmarkAdd, null) },
+                        onClick = {
+                            showOverflowMenu = false
+                            vm.toggleBookmark(currentPath, currentPath.substringAfterLast('/').ifEmpty { providerName })
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Refresh") },
+                        leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                        onClick = { showOverflowMenu = false; vm.refreshCurrentDirectory() }
+                    )
                 }
                 DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                     SortField.entries.forEach { field ->
                         DropdownMenuItem(
-                            text = { Text("Sort by ${field.name} (Asc)") },
+                            text = { Text("${field.name} (Asc)") },
                             onClick = { vm.setSort(field, SortOrder.ASC); showSortMenu = false }
                         )
                         DropdownMenuItem(
-                            text = { Text("Sort by ${field.name} (Desc)") },
+                            text = { Text("${field.name} (Desc)") },
                             onClick = { vm.setSort(field, SortOrder.DESC); showSortMenu = false }
                         )
                     }
                 }
             }
-            IconButton(onClick = { vm.toggleShowHidden() }) {
-                Icon(if (showHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = "Hidden")
-            }
-            IconButton(onClick = { showNewFolderDialog = true }) {
-                Icon(Icons.Default.CreateNewFolder, contentDescription = "New Folder")
-            }
-            IconButton(onClick = { vm.toggleBookmark(currentPath, currentPath.substringAfterLast('/').ifEmpty { providerName }) }) {
-                Icon(Icons.Default.BookmarkAdd, contentDescription = "Bookmark")
-            }
-            IconButton(onClick = { vm.refreshCurrentDirectory() }) {
-                Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+        }
+
+        // CX Style Breadcrumb + Storage Quota Bar (e.g. "🏠 > Google Drive     15 GB / 5.5 TB")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.Home,
+                contentDescription = "Home",
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+            )
+            Icon(
+                Icons.Default.KeyboardArrowRight,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+            )
+            Text(
+                text = currentPath.substringAfterLast('/').ifBlank { providerName },
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (storageQuota.isNotBlank()) {
+                Text(
+                    text = storageQuota,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+                )
             }
         }
+        HorizontalDivider(thickness = 0.5.dp)
 
         if (showSearch) {
             OutlinedTextField(
@@ -240,9 +303,7 @@ fun FileBrowserScreen(vm: ExplorerViewModel) {
             }
         } else if (viewMode == ViewMode.LIST) {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
             ) {
                 items(files, key = { it.path }) { item ->
                     val isSelected = item.path in selected
@@ -262,6 +323,7 @@ fun FileBrowserScreen(vm: ExplorerViewModel) {
                         onToggleSelect = { vm.toggleSelection(item.path) },
                         onInfo = { propertiesItem = item }
                     )
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 }
             }
         } else {
@@ -512,50 +574,49 @@ private fun FileListRow(
     onInfo: () -> Unit
 ) {
     val fmt = remember { SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault()) }
-    Card(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .tvFocusableClickable(onClick = onClick)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-            else MaterialTheme.colorScheme.surface
-        )
+            .background(
+                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                else MaterialTheme.colorScheme.surface
+            )
+            .tvFocusableClickable(shape = RoundedCornerShape(0.dp), onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box {
-                FileCategoryIcon(item, modifier = Modifier.size(34.dp))
-                if (isLocked) {
-                    Icon(
-                        Icons.Default.Lock,
-                        contentDescription = "Locked",
-                        tint = CxColors.VideoRed,
-                        modifier = Modifier.size(14.dp).align(Alignment.BottomEnd)
-                    )
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(item.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    "${item.formattedSize()}  •  ${if (item.lastModified > 0) fmt.format(Date(item.lastModified)) else ""}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                )
-            }
-            IconButton(onClick = onInfo) {
-                Icon(Icons.Default.Info, contentDescription = "Info")
-            }
-            IconButton(onClick = onToggleSelect) {
+        Box {
+            FileCategoryIcon(item, modifier = Modifier.size(36.dp))
+            if (isLocked) {
                 Icon(
-                    if (isSelected) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
-                    contentDescription = "Select",
-                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                    Icons.Default.Lock,
+                    contentDescription = "Locked",
+                    tint = CxColors.VideoRed,
+                    modifier = Modifier.size(14.dp).align(Alignment.BottomEnd)
                 )
             }
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(item.name, fontWeight = FontWeight.Normal, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val subtitle = if (item.isDirectory) {
+                item.formattedSize()
+            } else {
+                "${item.formattedSize()}  •  ${if (item.lastModified > 0) fmt.format(Date(item.lastModified)) else ""}"
+            }
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+            )
+        }
+        IconButton(onClick = onToggleSelect) {
+            Icon(
+                if (isSelected) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                contentDescription = "Select",
+                tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+            )
         }
     }
 }

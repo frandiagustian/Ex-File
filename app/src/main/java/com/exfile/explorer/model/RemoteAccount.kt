@@ -17,12 +17,14 @@ enum class ProviderType(
 
     // NAS & WebDAV
     SYNOLOGY_DSM("Synology NAS (DSM)", ProviderCategory.NAS, 5001, "Synology"),
+    OPENMEDIAVAULT("OpenMediaVault", ProviderCategory.NAS, 445, "OMV"),
     NEXTCLOUD("Nextcloud", ProviderCategory.NAS, 443, "Nextcloud"),
     OWNCLOUD("ownCloud", ProviderCategory.NAS, 443, "ownCloud"),
     WEBDAV("WebDAV", ProviderCategory.NAS, 443, "WebDAV"),
 
     // Local Network & Remote Protocols
     SMB("Local Network (SMB)", ProviderCategory.LAN, 445, "SMB"),
+    SSH("SSH Terminal (PuTTY)", ProviderCategory.LAN, 22, "SSH"),
     SFTP("SFTP (SSH)", ProviderCategory.LAN, 22, "SFTP"),
     FTP("FTP", ProviderCategory.LAN, 21, "FTP"),
     FTPS("FTPS", ProviderCategory.LAN, 990, "FTPS")

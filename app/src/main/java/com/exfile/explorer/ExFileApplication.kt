@@ -21,6 +21,7 @@ class ExFileApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.exfile.explorer.network.ExFilePing.start(this, appScope)
         appScope.launch {
             database.syncPairDao().getEnabled().forEach { pair ->
                 SyncScheduler.schedulePair(

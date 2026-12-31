@@ -30,9 +30,53 @@ class GoogleDriveProvider(private val account: RemoteAccount) : FileProvider {
     override val displayName: String = account.name
     private val client = cloudHttpClient()
 
+    @Volatile
+    private var currentToken: String = account.passwordOrToken
+
+    private val folderIdCache = java.util.concurrent.ConcurrentHashMap<String, String>().apply {
+        put("", "root")
+        put("/", "root")
+    }
+
     private fun authReq(url: String): Request.Builder = Request.Builder()
         .url(url)
-        .header("Authorization", "Bearer ${account.passwordOrToken}")
+        .header("Authorization", "Bearer $currentToken")
+
+    private fun tryRefreshToken(): Boolean {
+        if (account.refreshToken.isBlank()) return false
+        return runCatching {
+            val form = okhttp3.FormBody.Builder()
+                .add("client_id", OAuthHelper.DEFAULT_GOOGLE_CLIENT_ID)
+                .add("client_secret", OAuthHelper.DEFAULT_GOOGLE_CLIENT_SECRET)
+                .add("refresh_token", account.refreshToken)
+                .add("grant_type", "refresh_token")
+                .build()
+            val req = Request.Builder().url("https://oauth2.googleapis.com/token").post(form).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching false
+                val token = JSONObject(resp.body?.string() ?: "{}").optString("access_token")
+                if (token.isNotBlank()) {
+                    currentToken = token
+                    true
+                } else false
+            }
+        }.getOrDefault(false)
+    }
+
+    suspend fun getAccountAndQuota(): Pair<String, Pair<Long, Long>>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authReq("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress),storageQuota(usage,limit)").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val json = JSONObject(resp.body?.string() ?: "{}")
+                val email = json.optJSONObject("user")?.optString("emailAddress").orEmpty()
+                val quota = json.optJSONObject("storageQuota")
+                val usage = quota?.optString("usage")?.toLongOrNull() ?: 0L
+                val limit = quota?.optString("limit")?.toLongOrNull() ?: 0L
+                email to (usage to limit)
+            }
+        }.getOrNull()
+    }
 
     override suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -49,17 +93,31 @@ class GoogleDriveProvider(private val account: RemoteAccount) : FileProvider {
     private fun resolveFolderId(path: String): String {
         val clean = path.trim('/')
         if (clean.isEmpty()) return "root"
+        folderIdCache[clean]?.let { return it }
         var parentId = "root"
+        var builtPath = ""
         for (segment in clean.split('/')) {
+            builtPath = if (builtPath.isEmpty()) segment else "$builtPath/$segment"
+            val cached = folderIdCache[builtPath]
+            if (cached != null) {
+                parentId = cached
+                continue
+            }
             val q = URLEncoder.encode("name='$segment' and '$parentId' in parents and trashed=false and mimeType='application/vnd.google-apps.folder'", "UTF-8")
             val url = "https://www.googleapis.com/drive/v3/files?q=$q&fields=files(id,name)"
-            client.newCall(authReq(url).get().build()).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("Drive resolve error ${resp.code}")
-                val files = JSONObject(resp.body?.string() ?: "{}").optJSONArray("files")
+            var resp = client.newCall(authReq(url).get().build()).execute()
+            if (resp.code == 401 && tryRefreshToken()) {
+                resp.close()
+                resp = client.newCall(authReq(url).get().build()).execute()
+            }
+            resp.use { r ->
+                if (!r.isSuccessful) throw IllegalStateException("Drive resolve error ${r.code}")
+                val files = JSONObject(r.body?.string() ?: "{}").optJSONArray("files")
                 if (files == null || files.length() == 0) {
                     throw IllegalStateException("Folder not found: $segment")
                 }
                 parentId = files.getJSONObject(0).getString("id")
+                folderIdCache[builtPath] = parentId
             }
         }
         return parentId
@@ -83,10 +141,15 @@ class GoogleDriveProvider(private val account: RemoteAccount) : FileProvider {
         runCatching {
             val folderId = resolveFolderId(path)
             val q = URLEncoder.encode("'$folderId' in parents and trashed=false", "UTF-8")
-            val url = "https://www.googleapis.com/drive/v3/files?q=$q&pageSize=200&fields=files(id,name,mimeType,size,modifiedTime)"
-            client.newCall(authReq(url).get().build()).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("Google Drive list failed: ${resp.code}")
-                val arr = JSONObject(resp.body?.string() ?: "{}").optJSONArray("files") ?: return@use emptyList()
+            val url = "https://www.googleapis.com/drive/v3/files?q=$q&orderBy=folder,name&pageSize=200&fields=files(id,name,mimeType,size,modifiedTime)"
+            var resp = client.newCall(authReq(url).get().build()).execute()
+            if (resp.code == 401 && tryRefreshToken()) {
+                resp.close()
+                resp = client.newCall(authReq(url).get().build()).execute()
+            }
+            resp.use { r ->
+                if (!r.isSuccessful) throw IllegalStateException("Google Drive list failed: ${r.code}")
+                val arr = JSONObject(r.body?.string() ?: "{}").optJSONArray("files") ?: return@use emptyList()
                 val base = path.trimEnd('/')
                 (0 until arr.length()).map { i ->
                     val o = arr.getJSONObject(i)

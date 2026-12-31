@@ -15,13 +15,15 @@ object ProviderFactory {
             ProviderType.ONEDRIVE -> OneDriveProvider(account)
             ProviderType.SYNOLOGY_DRIVE,
             ProviderType.SYNOLOGY_DSM -> SynologyDsmProvider(account)
-            ProviderType.MEGA,
-            ProviderType.TERABOX,
+            ProviderType.OPENMEDIAVAULT -> if (account.port == 22) SftpFileProvider(account) else SmbFileProvider(account)
+            ProviderType.MEGA -> MegaProvider(account)
+            ProviderType.TERABOX -> TeraBoxProvider(account)
             ProviderType.ICLOUD,
             ProviderType.NEXTCLOUD,
             ProviderType.OWNCLOUD,
             ProviderType.WEBDAV -> WebDavFileProvider(account)
             ProviderType.SMB -> SmbFileProvider(account)
+            ProviderType.SSH,
             ProviderType.SFTP -> SftpFileProvider(account)
             ProviderType.FTP, ProviderType.FTPS -> FtpFileProvider(account)
         }

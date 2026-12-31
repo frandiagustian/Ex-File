@@ -125,18 +125,33 @@ fun CloudWebScreen(vm: ExplorerViewModel) {
                     settings.databaseEnabled = true
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    settings.setSupportMultipleWindows(false)
                     settings.loadWithOverviewMode = true
                     settings.useWideViewPort = true
                     settings.builtInZoomControls = true
                     settings.displayZoomControls = false
-                    // Use standard desktop/modern Chrome UA so Google/Dropbox/iCloud/MEGA/TeraBox work smoothly
+                    // Desktop Chrome UA so iCloud, TeraBox, Dropbox, and OneDrive render properly
                     settings.userAgentString =
-                        "Mozilla/5.0 (Linux; Android 13; STB) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             val scheme = request?.url?.scheme?.lowercase() ?: return true
                             return scheme != "https" && scheme != "http"
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: android.webkit.WebResourceError?
+                        ) {
+                            if (request?.isForMainFrame == true && cloudType == ProviderType.TERABOX) {
+                                val failedUrl = request.url.toString()
+                                if (failedUrl.contains("terabox.com")) {
+                                    view?.loadUrl("https://www.1024tera.com/")
+                                }
+                            }
                         }
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -146,8 +161,14 @@ fun CloudWebScreen(vm: ExplorerViewModel) {
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             isLoading = false
-                            if (url != null) currentUrl = url
-                            CookieManager.getInstance().flush()
+                            if (url != null) {
+                                currentUrl = url
+                                CookieManager.getInstance().flush()
+                                if (isLoginMode && cloudType != null && isLoggedInUrl(cloudType!!, url)) {
+                                    val cookies = CookieManager.getInstance().getCookie(url).orEmpty()
+                                    vm.saveCloudWebAccount(cloudType!!, url, cookies)
+                                }
+                            }
                         }
                     }
 
@@ -190,12 +211,24 @@ fun CloudWebScreen(vm: ExplorerViewModel) {
 }
 
 fun cloudLoginUrlFor(type: ProviderType): String = when (type) {
-    ProviderType.GOOGLE_DRIVE -> "https://drive.google.com"
+    ProviderType.GOOGLE_DRIVE -> "https://accounts.google.com/ServiceLogin?service=wise&continue=https%3A%2F%2Fdrive.google.com%2Fdrive%2Fmy-drive"
     ProviderType.DROPBOX -> "https://www.dropbox.com/login"
-    ProviderType.ONEDRIVE -> "https://onedrive.live.com"
+    ProviderType.ONEDRIVE -> "https://login.live.com/login.srf?wa=wsignin1.0&wreply=https%3A%2F%2Fonedrive.live.com"
     ProviderType.MEGA -> "https://mega.nz/login"
-    ProviderType.TERABOX -> "https://www.terabox.com/wap/login"
-    ProviderType.ICLOUD -> "https://www.icloud.com/iclouddrive"
+    ProviderType.TERABOX -> "https://www.terabox.com/"
+    ProviderType.ICLOUD -> "https://www.icloud.com/"
     ProviderType.SYNOLOGY_DRIVE -> "https://quickconnect.to"
     else -> "https://www.google.com"
+}
+
+private fun isLoggedInUrl(type: ProviderType, url: String): Boolean {
+    val u = url.lowercase()
+    return when (type) {
+        ProviderType.GOOGLE_DRIVE -> u.startsWith("https://drive.google.com/drive/")
+        ProviderType.DROPBOX -> u.startsWith("https://www.dropbox.com/home")
+        ProviderType.ONEDRIVE -> u.startsWith("https://onedrive.live.com/") && !u.contains("login")
+        ProviderType.MEGA -> u.startsWith("https://mega.nz/fm")
+        ProviderType.TERABOX -> u.startsWith("https://www.terabox.com/main")
+        else -> false
+    }
 }

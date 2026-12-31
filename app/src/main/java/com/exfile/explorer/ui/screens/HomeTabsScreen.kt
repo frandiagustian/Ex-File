@@ -604,10 +604,12 @@ fun providerVisual(type: ProviderType?): Pair<ImageVector, Color> = when (type) 
     ProviderType.ICLOUD -> Icons.Default.Cloud to Color(0xFF007AFF)
     ProviderType.SYNOLOGY_DRIVE -> Icons.Default.Sync to Color(0xFF0077C8)
     ProviderType.SYNOLOGY_DSM -> Icons.Default.Storage to CxColors.SynologyBlue
+    ProviderType.OPENMEDIAVAULT -> Icons.Default.Storage to Color(0xFF5DACDF)
     ProviderType.NEXTCLOUD -> Icons.Default.CloudQueue to Color(0xFF0082C9)
     ProviderType.OWNCLOUD -> Icons.Default.CloudQueue to Color(0xFF1D2D44)
     ProviderType.WEBDAV -> Icons.Default.FolderShared to CxColors.CloudTeal
     ProviderType.SMB -> Icons.Default.Lan to CxColors.FolderAmber
+    ProviderType.SSH -> Icons.Default.Computer to Color(0xFF4ADE80)
     ProviderType.SFTP -> Icons.Default.Computer to CxColors.AudioPurple
     ProviderType.FTP, ProviderType.FTPS -> Icons.Default.Computer to CxColors.ArchiveOrange
     null -> Icons.Default.Cloud to CxColors.CloudTeal

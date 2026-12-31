@@ -34,7 +34,8 @@ object StorageAnalyzer {
     suspend fun analyze(
         rootPath: String,
         installedApps: List<InstalledAppInfo> = emptyList(),
-        largeThresholdBytes: Long = 50L * 1024 * 1024
+        largeThresholdBytes: Long = 50L * 1024 * 1024,
+        onProgress: (scannedFiles: Int, currentName: String) -> Unit = { _, _ -> }
     ): StorageAnalysisReport = withContext(Dispatchers.IO) {
         val root = File(rootPath)
         val categorySizes = mutableMapOf<FileCategory, Long>()
@@ -44,6 +45,7 @@ object StorageAnalyzer {
         val bySize = mutableMapOf<Long, MutableList<File>>()
         var totalBytes = 0L
         var cacheBytes = 0L
+        var scannedCount = 0
 
         if (root.exists()) {
             root.walkTopDown().forEach { file ->
@@ -57,6 +59,10 @@ object StorageAnalyzer {
                         )
                     }
                 } else {
+                    scannedCount++
+                    if (scannedCount % 40 == 0) {
+                        onProgress(scannedCount, file.name)
+                    }
                     val size = file.length()
                     totalBytes += size
                     val item = FileItem(

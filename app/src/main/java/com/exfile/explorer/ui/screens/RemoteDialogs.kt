@@ -117,12 +117,7 @@ fun AddRemoteAccountDialog(
                                         modifier = Modifier
                                             .weight(1f)
                                             .tvFocusableClickable {
-                                                if (pType.category == ProviderCategory.CLOUD) {
-                                                    onDismiss()
-                                                    vm.openCloudWebLogin(pType)
-                                                } else {
-                                                    selectedType = pType
-                                                }
+                                                selectedType = pType
                                             },
                                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                                     ) {
@@ -162,7 +157,9 @@ fun AddRemoteAccountDialog(
         var host by remember(type) {
             mutableStateOf(
                 when (type) {
-                    ProviderType.TERABOX -> "webdav.terabox.com"
+                    ProviderType.TERABOX -> "www.terabox.com"
+                    ProviderType.ICLOUD -> "www.icloud.com"
+                    ProviderType.MEGA -> "g.api.mega.co.nz"
                     else -> ""
                 }
             )
@@ -172,11 +169,11 @@ fun AddRemoteAccountDialog(
         var passwordOrToken by remember(type) { mutableStateOf("") }
         var passwordVisible by remember(type) { mutableStateOf(false) }
         var sharePath by remember(type) {
-            mutableStateOf(if (type == ProviderType.SMB) "Public" else "/")
+            mutableStateOf(if (type == ProviderType.SMB || type == ProviderType.OPENMEDIAVAULT) "Public" else "/")
         }
         var useHttps by remember(type) { mutableStateOf(true) }
         var clientId by remember(type) { mutableStateOf("") }
-        var useManualToken by remember(type) { mutableStateOf(false) }
+        var showOAuthBrowser by remember(type) { mutableStateOf(false) }
         var testing by remember(type) { mutableStateOf(false) }
         var testStatus by remember(type) { mutableStateOf<Pair<Boolean, String>?>(null) }
         var scanningLan by remember(type) { mutableStateOf(false) }
@@ -204,61 +201,109 @@ fun AddRemoteAccountDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (isOAuthCloud) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            ProviderBrandIcon(type = type, size = 52.dp)
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "Sign in to ${type.displayName}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        OutlinedTextField(
-                            value = name,
-                            onValueChange = { name = it },
-                            label = { Text("Account Label") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        if (!useManualToken) {
+                        if (type == ProviderType.GOOGLE_DRIVE || type == ProviderType.DROPBOX) {
+                            val isDrive = type == ProviderType.GOOGLE_DRIVE
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                ProviderBrandIcon(type = type, size = 52.dp)
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "Hubungkan ${type.displayName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    "Login dengan akun ${type.displayName} Anda untuk membuka folder & file langsung seperti CX File Explorer.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                             OutlinedTextField(
-                                value = clientId,
-                                onValueChange = { clientId = it },
-                                label = { Text("OAuth2 Client ID (Redirect: exfile://oauth2callback)") },
+                                value = name,
+                                onValueChange = { name = it },
+                                label = { Text("Display Name") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Button(
                                 onClick = {
-                                    OAuthHelper.launchBrowserLogin(context, type, name, clientId)
+                                    if (isDrive) vm.startGoogleDriveSignIn(name.ifBlank { "Google Drive" })
+                                    else vm.startDropboxSignIn(name.ifBlank { "Dropbox" })
                                     onDismiss()
                                 },
-                                enabled = clientId.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(Icons.Default.OpenInBrowser, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Sign in with Browser")
+                                Text(if (isDrive) "Sign in with Google" else "Sign in with Dropbox")
+                            }
+                            TextButton(
+                                onClick = { showOAuthBrowser = !showOAuthBrowser },
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Text(if (showOAuthBrowser) "Sembunyikan Token Manual" else "Atau tempel Access Token manual")
+                            }
+                            if (showOAuthBrowser) {
+                                OutlinedTextField(
+                                    value = passwordOrToken,
+                                    onValueChange = { passwordOrToken = it },
+                                    label = { Text("OAuth2 Access Token") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         } else {
+                            // OneDrive: clean Email + Password Web Sign-In (since Microsoft blocks direct password API) or Token
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                ProviderBrandIcon(type = type, size = 48.dp)
+                                Spacer(Modifier.height(6.dp))
+                                Text("Hubungkan OneDrive", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Login dengan email & password akun Microsoft Anda.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                             OutlinedTextField(
-                                value = passwordOrToken,
-                                onValueChange = { passwordOrToken = it },
-                                label = { Text("OAuth2 Access Token") },
+                                value = name,
+                                onValueChange = { name = it },
+                                label = { Text("Display Name") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                        }
-                        TextButton(
-                            onClick = { useManualToken = !useManualToken },
-                            modifier = Modifier.align(Alignment.End)
-                        ) {
-                            Text(if (useManualToken) "Use Browser Sign-In instead" else "Advanced: Paste Access Token")
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    vm.openCloudWebLogin(ProviderType.ONEDRIVE)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.OpenInBrowser, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Login OneDrive (Email & Password)")
+                            }
+                            TextButton(
+                                onClick = { showOAuthBrowser = !showOAuthBrowser },
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Text(if (showOAuthBrowser) "Sembunyikan Token Manual" else "Atau tempel OAuth2 Token manual")
+                            }
+                            if (showOAuthBrowser) {
+                                OutlinedTextField(
+                                    value = passwordOrToken,
+                                    onValueChange = { passwordOrToken = it },
+                                    label = { Text("OAuth2 Access Token") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     } else {
+                        val isSimplifiedCloud = type in setOf(ProviderType.MEGA, ProviderType.TERABOX, ProviderType.ICLOUD)
+                        var showAdvancedServer by remember(type) { mutableStateOf(!isSimplifiedCloud) }
                         if (supportsLanScan) {
                             OutlinedButton(
                                 onClick = {
@@ -321,31 +366,49 @@ fun AddRemoteAccountDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        OutlinedTextField(
-                            value = host,
-                            onValueChange = { host = it },
-                            label = { Text("Host / IP (e.g. 192.168.1.100)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = port,
-                            onValueChange = { port = it },
-                            label = { Text("Port") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = username,
-                            onValueChange = { username = it },
-                            label = { Text("Username (optional for guest)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (showAdvancedServer) {
+                            OutlinedTextField(
+                                value = host,
+                                onValueChange = { host = it },
+                                label = {
+                                    Text(
+                                        if (type in setOf(ProviderType.SYNOLOGY_DRIVE, ProviderType.SYNOLOGY_DSM))
+                                            "IP LAN/ZeroTier atau QuickConnect ID"
+                                        else "Host / IP (e.g. 192.168.1.100)"
+                                    )
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = port,
+                                onValueChange = { port = it },
+                                label = { Text("Port") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (type != ProviderType.TERABOX) {
+                            OutlinedTextField(
+                                value = username,
+                                onValueChange = { username = it },
+                                label = { Text(if (isSimplifiedCloud) "Email / Akun" else "Username (optional for guest)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         OutlinedTextField(
                             value = passwordOrToken,
                             onValueChange = { passwordOrToken = it },
-                            label = { Text("Password / App Password") },
+                            label = {
+                                Text(
+                                    when (type) {
+                                        ProviderType.TERABOX -> "Cookie ndus TeraBox (atau gunakan Login Web)"
+                                        ProviderType.ICLOUD -> "App-Specific Password / WebDAV Pass"
+                                        else -> "Password / App Password"
+                                    }
+                                )
+                            },
                             singleLine = true,
                             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                             trailingIcon = {
@@ -358,6 +421,17 @@ fun AddRemoteAccountDialog(
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (type in setOf(ProviderType.TERABOX, ProviderType.ICLOUD)) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    vm.openCloudWebLogin(type)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Login ${type.shortBadge} via Web")
+                            }
+                        }
                         OutlinedTextField(
                             value = sharePath,
                             onValueChange = { sharePath = it },
@@ -415,7 +489,7 @@ fun AddRemoteAccountDialog(
                 }
             },
             confirmButton = {
-                if (!isOAuthCloud || useManualToken) {
+                if ((type != ProviderType.GOOGLE_DRIVE && type != ProviderType.DROPBOX && type != ProviderType.ONEDRIVE) || showOAuthBrowser) {
                     Button(onClick = {
                         onSave(
                             name,

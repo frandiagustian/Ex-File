@@ -171,6 +171,31 @@ fun ProviderBrandIcon(
                 drawCircle(Color(0xFF69F0AE), radius = w * 0.06f, center = Offset(w * 0.62f, h * 0.70f))
             }
 
+            ProviderType.OPENMEDIAVAULT -> {
+                // OpenMediaVault blue-cyan NAS box
+                drawRoundRect(
+                    color = Color(0xFF5DACDF),
+                    topLeft = Offset(w * 0.12f, h * 0.18f),
+                    size = Size(w * 0.76f, h * 0.64f),
+                    cornerRadius = CornerRadius(w * 0.12f, w * 0.12f)
+                )
+                drawCircle(Color.White, radius = w * 0.18f, center = Offset(w * 0.50f, h * 0.50f), style = Stroke(width = w * 0.07f))
+                drawCircle(Color(0xFF0F172A), radius = w * 0.07f, center = Offset(w * 0.50f, h * 0.50f))
+            }
+
+            ProviderType.SSH -> {
+                // PuTTY-style dark terminal >_
+                drawRoundRect(
+                    color = Color(0xFF1E293B),
+                    topLeft = Offset(w * 0.12f, h * 0.16f),
+                    size = Size(w * 0.76f, h * 0.68f),
+                    cornerRadius = CornerRadius(w * 0.12f, w * 0.12f)
+                )
+                drawLine(Color(0xFF4ADE80), Offset(w * 0.28f, h * 0.38f), Offset(w * 0.44f, h * 0.50f), strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+                drawLine(Color(0xFF4ADE80), Offset(w * 0.44f, h * 0.50f), Offset(w * 0.28f, h * 0.62f), strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+                drawLine(Color(0xFF38BDF8), Offset(w * 0.52f, h * 0.62f), Offset(w * 0.72f, h * 0.62f), strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+            }
+
             ProviderType.NEXTCLOUD -> {
                 val c = Color(0xFF0082C9)
                 drawCircle(c, radius = w * 0.16f, center = Offset(w * 0.22f, h * 0.50f), style = Stroke(width = w * 0.08f))

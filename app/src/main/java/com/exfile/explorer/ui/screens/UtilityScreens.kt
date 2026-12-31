@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileCopy
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.SdStorage
@@ -72,6 +73,7 @@ import com.exfile.explorer.ui.theme.CxColors
 fun StorageAnalyzerScreen(vm: ExplorerViewModel) {
     val report by vm.analysisReport.collectAsState()
     val isLoading by vm.isLoading.collectAsState()
+    val analysisProgress by vm.analysisProgress.collectAsState()
     val volumes by vm.volumes.collectAsState()
     val recycleItems by vm.recycleBinItems.collectAsState()
     val context = LocalContext.current
@@ -84,7 +86,10 @@ fun StorageAnalyzerScreen(vm: ExplorerViewModel) {
             IconButton(onClick = { vm.navigateBack() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
             }
-            Text("Analisis & Pembersihan", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+            Text("Analisis & Pembersihan", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            IconButton(onClick = { vm.runStorageAnalysis(report?.rootPath, forceRefresh = true) }) {
+                Icon(Icons.Default.Refresh, "Analisis Ulang")
+            }
         }
 
         // Memory / Storage selector (Main Storage + Inserted SD Card / USB Drives)
@@ -136,11 +141,21 @@ fun StorageAnalyzerScreen(vm: ExplorerViewModel) {
         if (isLoading || report == null) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             Column(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().padding(24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("Menganalisis penyimpanan...")
+                Text("Menganalisis penyimpanan...", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                analysisProgress?.let { (count, name) ->
+                    Text(
+                        "$count file dipindai • $name",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             return
         }

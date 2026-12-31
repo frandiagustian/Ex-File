@@ -46,39 +46,51 @@ class LocalFileProvider(
             )
         }
 
-        // Detect SD Card & USB OTG mounted volumes on Android STB
+        // Detect SD Card & USB OTG mounted volumes on Android STB / handheld
+        val seenCanonical = volumes.mapNotNull { runCatching { File(it.path).canonicalPath }.getOrNull() }.toMutableSet()
+
+        fun addVolumeIfReal(id: String, label: String, dir: File, isRemovable: Boolean) {
+            val name = dir.name.lowercase()
+            if (name == "sdcard0" || name == "emulated" || name == "self") return
+            val canonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+            if (canonical in seenCanonical) return
+            if (!dir.exists() || !dir.canRead()) return
+            val stat = runCatching { StatFs(dir.absolutePath) }.getOrNull()
+            if ((stat?.totalBytes ?: 0L) <= 0L) return
+            seenCanonical.add(canonical)
+            volumes += StorageVolumeInfo(
+                id = id,
+                label = label,
+                path = dir.absolutePath,
+                totalBytes = stat!!.totalBytes,
+                freeBytes = stat.availableBytes,
+                isRemovable = isRemovable
+            )
+        }
+
         val externalDirs = context.getExternalFilesDirs(null)
         externalDirs.drop(1).forEachIndexed { idx, dir ->
             if (dir != null) {
                 val rootPath = dir.absolutePath.substringBefore("/Android/data")
                 val rootFile = File(rootPath)
-                if (rootFile.exists() && rootFile.canRead() && volumes.none { it.path == rootPath }) {
-                    val stat = runCatching { StatFs(rootPath) }.getOrNull()
-                    volumes += StorageVolumeInfo(
-                        id = "ext_$idx",
-                        label = if (rootPath.contains("usb", ignoreCase = true)) "USB Storage" else "SD Card / External",
-                        path = rootPath,
-                        totalBytes = stat?.totalBytes ?: 0L,
-                        freeBytes = stat?.availableBytes ?: 0L,
-                        isRemovable = true
-                    )
-                }
+                addVolumeIfReal(
+                    id = "ext_$idx",
+                    label = if (rootPath.contains("usb", ignoreCase = true)) "USB Storage" else "SD Card (${rootFile.name})",
+                    dir = rootFile,
+                    isRemovable = true
+                )
             }
         }
 
-        // Also scan StorageManager & /storage for USB drives / SD cards on Android TV STB
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
             sm?.storageVolumes?.forEachIndexed { idx, sv ->
                 val dir = sv.directory
-                if (dir != null && dir.exists() && dir.canRead() && volumes.none { it.path == dir.absolutePath }) {
-                    val stat = runCatching { StatFs(dir.absolutePath) }.getOrNull()
-                    volumes += StorageVolumeInfo(
+                if (dir != null) {
+                    addVolumeIfReal(
                         id = "sm_$idx",
                         label = sv.getDescription(context) ?: "External Memory",
-                        path = dir.absolutePath,
-                        totalBytes = stat?.totalBytes ?: 0L,
-                        freeBytes = stat?.availableBytes ?: 0L,
+                        dir = dir,
                         isRemovable = sv.isRemovable
                     )
                 }
@@ -86,21 +98,13 @@ class LocalFileProvider(
         }
 
         File("/storage").listFiles()?.forEachIndexed { idx, dir ->
-            if (dir.isDirectory && dir.canRead() &&
-                dir.name !in setOf("emulated", "self") &&
-                volumes.none { it.path == dir.absolutePath }
-            ) {
-                val stat = runCatching { StatFs(dir.absolutePath) }.getOrNull()
-                if ((stat?.totalBytes ?: 0L) > 0L) {
-                    volumes += StorageVolumeInfo(
-                        id = "mnt_$idx",
-                        label = if (dir.name.contains("usb", ignoreCase = true)) "USB (${dir.name})" else "Memory (${dir.name})",
-                        path = dir.absolutePath,
-                        totalBytes = stat?.totalBytes ?: 0L,
-                        freeBytes = stat?.availableBytes ?: 0L,
-                        isRemovable = true
-                    )
-                }
+            if (dir.isDirectory) {
+                addVolumeIfReal(
+                    id = "mnt_$idx",
+                    label = if (dir.name.contains("usb", ignoreCase = true)) "USB (${dir.name})" else "SD Card (${dir.name})",
+                    dir = dir,
+                    isRemovable = true
+                )
             }
         }
         return volumes

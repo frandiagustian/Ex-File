@@ -58,6 +58,7 @@ enum class SubScreen {
     APP_MANAGER,
     SYNC_MANAGER,
     CLOUD_WEB,
+    SSH_TERMINAL,
     IMAGE_VIEWER,
     MEDIA_PLAYER,
     TEXT_EDITOR
@@ -115,6 +116,12 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     private val _activeProviderName = MutableStateFlow("Main Storage")
     val activeProviderName: StateFlow<String> = _activeProviderName
 
+    private val _activeProviderSubtitle = MutableStateFlow("")
+    val activeProviderSubtitle: StateFlow<String> = _activeProviderSubtitle
+
+    private val _storageQuotaText = MutableStateFlow("")
+    val storageQuotaText: StateFlow<String> = _storageQuotaText
+
     private val _currentPath = MutableStateFlow("")
     val currentPath: StateFlow<String> = _currentPath
 
@@ -151,6 +158,11 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     private val _analysisReport = MutableStateFlow<StorageAnalysisReport?>(null)
     val analysisReport: StateFlow<StorageAnalysisReport?> = _analysisReport
 
+    private val _analysisProgress = MutableStateFlow<Pair<Int, String>?>(null)
+    val analysisProgress: StateFlow<Pair<Int, String>?> = _analysisProgress
+
+    private val directoryCache = mutableMapOf<String, List<FileItem>>()
+
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps
 
@@ -168,6 +180,9 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
 
     private val _isCloudWebLoginMode = MutableStateFlow(false)
     val isCloudWebLoginMode: StateFlow<Boolean> = _isCloudWebLoginMode
+
+    private val _activeSshAccount = MutableStateFlow<RemoteAccount?>(null)
+    val activeSshAccount: StateFlow<RemoteAccount?> = _activeSshAccount
 
     private val prefs = application.getSharedPreferences("exfile_prefs", Context.MODE_PRIVATE)
     private val _githubRepo = MutableStateFlow(prefs.getString("github_repo", "frandiagustian/Ex-File") ?: "frandiagustian/Ex-File")
@@ -246,6 +261,22 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
 
     fun openRemoteAccount(account: RemoteAccountEntity) {
         val pType = runCatching { ProviderType.valueOf(account.type) }.getOrNull()
+        if (pType == ProviderType.SSH) {
+            _activeSshAccount.value = RemoteAccount(
+                id = account.id,
+                name = account.name,
+                type = pType,
+                host = account.host,
+                port = account.port,
+                username = account.username,
+                passwordOrToken = com.exfile.explorer.security.SecureCrypto.decrypt(account.passwordOrToken),
+                shareOrBasePath = account.shareOrBasePath,
+                useHttps = account.useHttps,
+                createdAt = account.createdAt
+            )
+            _subScreen.value = SubScreen.SSH_TERMINAL
+            return
+        }
         val startPath = when {
             account.host == "web" -> account.shareOrBasePath.ifBlank {
                 pType?.let { com.exfile.explorer.ui.screens.cloudLoginUrlFor(it) } ?: "/"
@@ -254,6 +285,50 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
             else -> account.shareOrBasePath.ifBlank { "/" }
         }
         loadDirectory(account.id, account.name, startPath)
+    }
+
+    fun updateSshCredentials(
+        accountId: String,
+        host: String,
+        port: Int,
+        username: String,
+        password: String
+    ) {
+        viewModelScope.launch {
+            val existing = db.remoteAccountDao().getById(accountId)
+            val updated = (existing ?: RemoteAccountEntity(
+                id = accountId,
+                name = "SSH",
+                type = ProviderType.SSH.name,
+                host = host.trim(),
+                port = port,
+                username = username.trim(),
+                passwordOrToken = "",
+                refreshToken = "",
+                shareOrBasePath = "/",
+                useHttps = false,
+                createdAt = System.currentTimeMillis()
+            )).copy(
+                host = host.trim(),
+                port = port,
+                username = username.trim(),
+                passwordOrToken = com.exfile.explorer.security.SecureCrypto.encrypt(password)
+            )
+            db.remoteAccountDao().upsert(updated)
+            _activeSshAccount.value = RemoteAccount(
+                id = updated.id,
+                name = updated.name,
+                type = ProviderType.SSH,
+                host = updated.host,
+                port = updated.port,
+                username = updated.username,
+                passwordOrToken = password,
+                shareOrBasePath = updated.shareOrBasePath,
+                useHttps = updated.useHttps,
+                createdAt = updated.createdAt
+            )
+            _statusMessage.value = "Kredensial SSH diperbarui"
+        }
     }
 
     fun openCloudInWeb(account: RemoteAccountEntity) {
@@ -274,16 +349,17 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun saveCloudWebAccount(type: ProviderType, url: String, cookies: String) {
+        val isTeraBoxApi = type == ProviderType.TERABOX && cookies.contains("ndus=")
         val entity = RemoteAccountEntity(
             id = UUID.randomUUID().toString(),
             name = type.displayName,
             type = type.name,
-            host = "web",
+            host = if (isTeraBoxApi) "www.terabox.com" else "web",
             port = 443,
             username = "Web Account",
-            passwordOrToken = cookies,
+            passwordOrToken = com.exfile.explorer.security.SecureCrypto.encrypt(cookies),
             refreshToken = "",
-            shareOrBasePath = url.ifBlank { com.exfile.explorer.ui.screens.cloudLoginUrlFor(type) },
+            shareOrBasePath = if (isTeraBoxApi) "/" else url.ifBlank { com.exfile.explorer.ui.screens.cloudLoginUrlFor(type) },
             useHttps = true,
             createdAt = System.currentTimeMillis()
         )
@@ -366,7 +442,7 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun loadDirectory(providerId: String, providerName: String, path: String) {
+    fun loadDirectory(providerId: String, providerName: String, path: String, forceRefresh: Boolean = false) {
         _activeProviderId.value = providerId
         _activeProviderName.value = providerName
         _currentPath.value = path
@@ -374,23 +450,63 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
         _selectedPaths.value = emptySet()
         _searchQuery.value = ""
 
+        val cacheKey = "$providerId::$path"
+        if (!forceRefresh) {
+            directoryCache[cacheKey]?.let { cached ->
+                _files.value = applyFilterAndSort(cached)
+            }
+        }
+
         viewModelScope.launch {
             _isLoading.value = true
             val provider = resolveProvider(providerId)
+            updateQuotaAndSubtitle(providerId, provider, path)
             val result = provider?.listFiles(path) ?: Result.failure(IllegalStateException("Provider not found"))
             result.onSuccess { list ->
+                directoryCache[cacheKey] = list
                 _files.value = applyFilterAndSort(list)
             }.onFailure { err ->
                 _statusMessage.value = "Error: ${err.message}"
-                _files.value = emptyList()
+                if (directoryCache[cacheKey] == null) _files.value = emptyList()
             }
             _isLoading.value = false
         }
     }
 
+    private suspend fun updateQuotaAndSubtitle(providerId: String, provider: FileProvider?, path: String) {
+        if (providerId == "local") {
+            val vol = _volumes.value.firstOrNull { path.startsWith(it.path) } ?: _volumes.value.firstOrNull()
+            _activeProviderSubtitle.value = path
+            _storageQuotaText.value = if (vol != null && vol.totalBytes > 0) {
+                val used = android.text.format.Formatter.formatShortFileSize(app, vol.usedBytes)
+                val total = android.text.format.Formatter.formatShortFileSize(app, vol.totalBytes)
+                "$used / $total"
+            } else ""
+        } else if (provider is com.exfile.explorer.data.provider.GoogleDriveProvider) {
+            val info = provider.getAccountAndQuota()
+            if (info != null) {
+                val (email, quota) = info
+                _activeProviderSubtitle.value = email.ifBlank { path }
+                val (usage, limit) = quota
+                _storageQuotaText.value = if (limit > 0) {
+                    val used = android.text.format.Formatter.formatShortFileSize(app, usage)
+                    val total = android.text.format.Formatter.formatShortFileSize(app, limit)
+                    "$used / $total"
+                } else ""
+            } else {
+                _activeProviderSubtitle.value = path
+                _storageQuotaText.value = ""
+            }
+        } else {
+            val acc = db.remoteAccountDao().getById(providerId)
+            _activeProviderSubtitle.value = acc?.username?.ifBlank { path } ?: path
+            _storageQuotaText.value = ""
+        }
+    }
+
     fun refreshCurrentDirectory() {
         if (_subScreen.value == SubScreen.FILE_BROWSER) {
-            loadDirectory(_activeProviderId.value, _activeProviderName.value, _currentPath.value)
+            loadDirectory(_activeProviderId.value, _activeProviderName.value, _currentPath.value, forceRefresh = true)
         }
     }
 
@@ -700,49 +816,82 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun runStorageAnalysis(targetPath: String? = null) {
+    fun runStorageAnalysis(targetPath: String? = null, forceRefresh: Boolean = false) {
         refreshVolumes()
         val root = targetPath ?: _volumes.value.firstOrNull()?.path ?: Environment.getExternalStorageDirectory().absolutePath
         _subScreen.value = SubScreen.STORAGE_ANALYZER
+        val existing = _analysisReport.value
+        if (!forceRefresh && existing != null && existing.rootPath == root) {
+            return
+        }
         viewModelScope.launch {
             _isLoading.value = true
+            _analysisProgress.value = 0 to "Mempersiapkan..."
             val apps = app.libraryRepository.getInstalledApps(includeSystem = false)
             _installedApps.value = apps
-            _analysisReport.value = StorageAnalyzer.analyze(root, installedApps = apps)
+            _analysisReport.value = StorageAnalyzer.analyze(
+                rootPath = root,
+                installedApps = apps,
+                onProgress = { count, name ->
+                    _analysisProgress.value = count to name
+                }
+            )
+            _analysisProgress.value = null
             _isLoading.value = false
         }
     }
 
     fun cleanCacheFiles() {
         val report = _analysisReport.value ?: return
+        val targets = report.cacheFiles.map { it.path }.toSet()
+        if (targets.isEmpty()) return
         viewModelScope.launch {
-            _isLoading.value = true
-            val count = StorageAnalyzer.deletePaths(report.cacheFiles.map { it.path })
-            _statusMessage.value = "Cleaned $count cache/temp file(s)"
-            runStorageAnalysis(report.rootPath)
+            val count = StorageAnalyzer.deletePaths(targets.toList())
+            removePathsFromReport(targets)
+            _statusMessage.value = "Berhasil membersihkan $count file cache"
         }
     }
 
     fun cleanDuplicateFiles() {
         val report = _analysisReport.value ?: return
-        val dupPaths = report.duplicateGroups.flatMap { group -> group.drop(1).map { it.path } }
+        val dupPaths = report.duplicateGroups.flatMap { group -> group.drop(1).map { it.path } }.toSet()
         if (dupPaths.isEmpty()) return
         viewModelScope.launch {
-            _isLoading.value = true
-            val count = StorageAnalyzer.deletePaths(dupPaths)
-            _statusMessage.value = "Deleted $count duplicate file(s)"
-            runStorageAnalysis(report.rootPath)
+            val count = StorageAnalyzer.deletePaths(dupPaths.toList())
+            removePathsFromReport(dupPaths)
+            _statusMessage.value = "Berhasil menghapus $count file duplikat"
         }
     }
 
     fun deleteAnalyzedFile(path: String) {
-        val report = _analysisReport.value ?: return
         viewModelScope.launch {
-            _isLoading.value = true
             StorageAnalyzer.deletePaths(listOf(path))
-            _statusMessage.value = "Deleted file"
-            runStorageAnalysis(report.rootPath)
+            removePathsFromReport(setOf(path))
+            _statusMessage.value = "File dihapus"
         }
+    }
+
+    private fun removePathsFromReport(deletedPaths: Set<String>) {
+        val r = _analysisReport.value ?: return
+        val remainingCache = r.cacheFiles.filterNot { it.path in deletedPaths }
+        val remainingLarge = r.largeFiles.filterNot { it.path in deletedPaths }
+        val remainingGroups = r.duplicateGroups
+            .map { g -> g.filterNot { it.path in deletedPaths } }
+            .filter { it.size > 1 }
+        val removedBytes = (r.cacheFiles.filter { it.path in deletedPaths } +
+            r.largeFiles.filter { it.path in deletedPaths } +
+            r.duplicateGroups.flatten().filter { it.path in deletedPaths })
+            .distinctBy { it.path }
+            .sumOf { it.size }
+
+        _analysisReport.value = r.copy(
+            totalScannedBytes = (r.totalScannedBytes - removedBytes).coerceAtLeast(0L),
+            cacheFiles = remainingCache,
+            cacheBytes = remainingCache.sumOf { it.size },
+            largeFiles = remainingLarge,
+            duplicateGroups = remainingGroups,
+            duplicateWasteBytes = remainingGroups.sumOf { g -> g.drop(1).sumOf { it.size } }
+        )
     }
 
     fun openAppManager(includeSystem: Boolean = false) {
@@ -907,6 +1056,65 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
         return ProviderFactory.create(account).testConnection()
     }
 
+    fun startGoogleDriveSignIn(displayName: String = "Google Drive") {
+        viewModelScope.launch {
+            com.exfile.explorer.data.provider.OAuthHelper.launchGoogleLoopbackLogin(
+                context = app,
+                displayName = displayName,
+                onCodeReceived = { code, req ->
+                    viewModelScope.launch {
+                        _isLoading.value = true
+                        com.exfile.explorer.data.provider.OAuthHelper.exchangeCodeForToken(code, req)
+                            .onSuccess { tokens ->
+                                val tempAcc = RemoteAccount(
+                                    id = UUID.randomUUID().toString(),
+                                    name = displayName,
+                                    type = ProviderType.GOOGLE_DRIVE,
+                                    passwordOrToken = tokens.accessToken,
+                                    refreshToken = tokens.refreshToken
+                                )
+                                val email = com.exfile.explorer.data.provider.GoogleDriveProvider(tempAcc)
+                                    .getAccountAndQuota()?.first.orEmpty()
+                                val entity = RemoteAccountEntity(
+                                    id = tempAcc.id,
+                                    name = displayName,
+                                    type = ProviderType.GOOGLE_DRIVE.name,
+                                    host = "",
+                                    port = 443,
+                                    username = email,
+                                    passwordOrToken = com.exfile.explorer.security.SecureCrypto.encrypt(tokens.accessToken),
+                                    refreshToken = com.exfile.explorer.security.SecureCrypto.encrypt(tokens.refreshToken),
+                                    shareOrBasePath = "/",
+                                    useHttps = true,
+                                    createdAt = System.currentTimeMillis()
+                                )
+                                db.remoteAccountDao().upsert(entity)
+                                _statusMessage.value = "Google Drive ($email) tersambung!"
+                                loadDirectory(entity.id, entity.name, "/")
+                            }
+                            .onFailure { err ->
+                                _statusMessage.value = "Login Google Drive gagal: ${err.message}"
+                            }
+                        _isLoading.value = false
+                    }
+                },
+                onError = { err ->
+                    _statusMessage.value = "Login Google Drive dibatalkan: $err"
+                }
+            )
+        }
+    }
+
+    fun startDropboxSignIn(displayName: String = "Dropbox") {
+        com.exfile.explorer.data.provider.OAuthHelper.launchBrowserLogin(
+            context = app,
+            type = ProviderType.DROPBOX,
+            displayName = displayName,
+            clientId = com.exfile.explorer.data.provider.OAuthHelper.DEFAULT_DROPBOX_CLIENT_ID,
+            clientSecret = com.exfile.explorer.data.provider.OAuthHelper.DEFAULT_DROPBOX_CLIENT_SECRET
+        )
+    }
+
     fun handleOAuthRedirect(uri: Uri) {
         if (uri.scheme != "exfile" || uri.host != "oauth2callback") return
         val code = uri.getQueryParameter("code")
@@ -922,18 +1130,22 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
             _isLoading.value = true
             com.exfile.explorer.data.provider.OAuthHelper.exchangeCodeForToken(code, pending)
                 .onSuccess { tokens ->
-                    saveRemoteAccount(
+                    val entity = RemoteAccountEntity(
+                        id = UUID.randomUUID().toString(),
                         name = pending.displayName,
-                        type = pending.type,
+                        type = pending.type.name,
                         host = "",
                         port = 443,
                         username = "",
-                        passwordOrToken = tokens.accessToken,
+                        passwordOrToken = com.exfile.explorer.security.SecureCrypto.encrypt(tokens.accessToken),
+                        refreshToken = com.exfile.explorer.security.SecureCrypto.encrypt(tokens.refreshToken),
                         shareOrBasePath = "/",
                         useHttps = true,
-                        refreshToken = tokens.refreshToken
+                        createdAt = System.currentTimeMillis()
                     )
+                    db.remoteAccountDao().upsert(entity)
                     _statusMessage.value = "Signed in to ${pending.type.displayName}"
+                    loadDirectory(entity.id, entity.name, "/")
                 }
                 .onFailure { err ->
                     _statusMessage.value = "OAuth failed: ${err.message}"
